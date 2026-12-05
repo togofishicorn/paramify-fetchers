@@ -724,6 +724,75 @@ def test_change_records_count_untraceable_merges(fake, monkeypatch, tmp_path):
     assert sum(1 for p, _ in f.calls if p == f"repos/{ORG}/app/issues/12") == 1
 
 
+def test_change_records_use_typed_github_link_targets(fake, monkeypatch, tmp_path):
+    p = pr(1, 2)
+    related = ("See [upstream #554](https://api.github.test/paramify/fetchers/pull/554), "
+               "[#555](<https://api.github.test/paramify/fetchers/pull/555/files> \"code review\"), and "
+               "https://api.github.test/paramify/fetchers/pull/556#777. "
+               "Tracked by [#88](https://api.github.test/other/project/issues/12).")
+    p["body"] = filled(steps="", related=related)
+    routes = change_routes([p])
+    routes["repos/other/project"] = {"name": "project"}
+    routes["repos/other/project/issues/12"] = {"number": 12, "state": "open"}
+    f = fake(routes)
+
+    code, ev, _ = run_fetcher("pull_request_checks", monkeypatch, tmp_path, GITHUB_PR_INCLUDE_CHANGE_RECORDS="true",
+                              GITHUB_PR_CHANGE_RECORD_SECTIONS=SECTIONS)
+
+    assert code == 0
+    record = ev["repositories"][0]["pull_requests"][0]["change_record"]
+    assert record["traceable_by"] == "verified_work_item"
+    assert record["work_items"] == [{"ref": "other/project#12", "type": "github_issue", "source": "description",
+                                    "status": "verified", "state": "OPEN"}]
+    assert [path for path, _ in f.calls if "/issues/" in path] == ["repos/other/project/issues/12"]
+
+
+def test_change_records_preserve_nested_section_content(fake, monkeypatch, tmp_path):
+    documented = pr(1, 2)
+    documented["body"] = filled(steps="### Staging\nRan the smoke check.\n#### Result\nAll assertions passed.")
+    unanswered = pr(2, 2)
+    unanswered["body"] = filled(steps="### Staging")
+    copied = pr(3, 2)
+    copied["body"] = filled(steps="### Staging\n- [ ] Tested locally")
+    routes = change_routes([documented, unanswered, copied])
+    template = PR_TEMPLATE.replace("- [ ] Tested locally", "### Staging\n- [ ] Tested locally")
+    routes[f"repos/{ORG}/app/contents/.github/pull_request_template.md"]["content"] = (
+        base64.b64encode(template.encode()).decode()
+    )
+    fake(routes)
+
+    code, ev, _ = run_fetcher("pull_request_checks", monkeypatch, tmp_path, GITHUB_PR_INCLUDE_CHANGE_RECORDS="true",
+                              GITHUB_PR_CHANGE_RECORD_SECTIONS=SECTIONS)
+
+    assert code == 0
+    rows = ev["repositories"][0]["pull_requests"]
+    records = {row["number"]: row["change_record"] for row in rows}
+    assert records[1]["traceable_by"] == "standalone_record"
+    assert records[2]["sections"]["Steps to validate"] == "empty"
+    assert records[3]["sections"]["Steps to validate"] == "template"
+    assert ev["summary"]["merged_without_change_record"] == 2
+
+
+def test_change_records_distinguish_missing_from_unreadable_issue(fake, monkeypatch, tmp_path):
+    p = pr(1, 2)
+    p["body"] = filled(steps="", related="See #63 and #64.")
+    routes = change_routes([p])
+    routes[f"repos/{ORG}/app/issues/64"] = (403, {"message": "Resource not accessible by integration"})
+    fake(routes)
+
+    code, ev, status = run_fetcher("pull_request_checks", monkeypatch, tmp_path,
+                                   GITHUB_PR_INCLUDE_CHANGE_RECORDS="true", GITHUB_PR_CHANGE_RECORD_SECTIONS=SECTIONS)
+
+    assert code == 1 and status["code"] == "not_authorized"
+    assert ev["metadata"]["partial_failure"] is True
+    record = ev["repositories"][0]["pull_requests"][0]["change_record"]
+    assert record["traceable"] is False
+    assert [(item["ref"], item["status"]) for item in record["work_items"]] == [
+        (f"{ORG}/app#63", "broken"), (f"{ORG}/app#64", "unverified"),
+    ]
+    assert ev["summary"]["merged_with_unverifiable_work_item_link"] == 1
+
+
 def test_change_records_without_a_template_still_catch_empty_sections(fake, monkeypatch, tmp_path):
     p = pr(1, 2)
     p["body"] = filled(steps="  ")

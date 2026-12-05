@@ -324,8 +324,9 @@ class GitHubClient:
             else:
                 self.rate = rate
 
-    def read(self, path: str, params: Optional[dict] = None) -> Tuple[Optional[str], Any]:
-        """(state, body). body only when state is None; else a KNOWN_STATES label, or "failed" (already recorded)."""
+    def read(self, path: str, params: Optional[dict] = None, *,
+             allow_not_found: bool = False) -> Tuple[Optional[str], Any]:
+        """(state, body). A non-None state describes an unavailable response or a recorded failure."""
         operation = f"GET {path}"
         resp, error = self._send(self._url(path), params)
         if resp is None:
@@ -339,6 +340,8 @@ class GitHubClient:
             except ValueError:
                 self.fail(operation, "InvalidJSON", resp.text[:300], "internal_error")
                 return "failed", None
+        if allow_not_found and resp.status_code == 404:
+            return "not_found", None
         state, self.last_message = self._classify(path, resp)
         return state, None
 

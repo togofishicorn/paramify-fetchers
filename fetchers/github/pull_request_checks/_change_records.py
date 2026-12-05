@@ -35,16 +35,19 @@ def _key(heading):
 
 
 def split_sections(text):
-    """{heading key: section text} for each markdown heading, comments removed. Text before any heading is left out."""
-    sections, current = {}, None
+    """Section text includes child sections up to the next heading at the same or higher level."""
+    sections, ancestors = {}, []
     for line in COMMENT.sub("", text or "").splitlines():
         match = HEADING.match(line)
         if match:
-            current = _key(match.group(2))
-            sections.setdefault(current, [])
-            continue
-        if current is not None:
-            sections[current].append(line)
+            level, key = len(match[1]), _key(match[2])
+            while ancestors and ancestors[-1][0] >= level:
+                ancestors.pop()
+            ancestors.append((level, key))
+            sections.setdefault(key, [])
+        else:
+            for _, key in ancestors:
+                sections[key].append(line)
     return {k: "\n".join(v) for k, v in sections.items()}
 
 
@@ -84,13 +87,28 @@ def strip_template(body, template):
 def work_item_refs(text, owner, repo, web_host):
     """Work-item references in the text: ("github", "owner/repo#n") and ("linear", "linear:KEY-n"), in order, once each."""
     host = re.escape(web_host)
+    url = rf"https?://{host}/(?P<owner>[\w.-]+)/(?P<repo>[\w.-]+)/(?P<kind>issues|pull)/(?P<number>\d+)\b"
+    url += r"(?:[/?#][^\s<>()\]]*)?"
+    # A typed GitHub destination takes precedence over numeric references in its display label.
+    title = r"""(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\))"""
+    link = re.compile(
+        rf"\[(?:\\.|[^\]\\\n])*\]\([ \t]*<?({url})>?(?:[ \t]+{title})?[ \t]*\)", re.I
+    )
+    text = link.sub(r"\1", text)
+    refs, seen = [], set()
+    github_url = re.compile(url, re.I)
+    for match in github_url.finditer(text):
+        if match["kind"].lower() == "issues":
+            ref = ("github", f"{match['owner']}/{match['repo']}#{match['number']}")
+            if ref not in seen:
+                seen.add(ref)
+                refs.append(ref)
+    # Pull requests and URL fragments never fall through to shorthand parsing.
+    text = github_url.sub(" ", text)
     patterns = [
-        (re.compile(rf"https?://{host}/([\w.-]+)/([\w.-]+)/issues/(\d+)"), lambda m: f"{m[1]}/{m[2]}#{m[3]}"),
         (re.compile(r"(?<![\w/.-])([\w.-]+)/([\w.-]+)#(\d+)\b"), lambda m: f"{m[1]}/{m[2]}#{m[3]}"),
         (re.compile(r"(?<![\w/&#])#(\d+)\b"), lambda m: f"{owner}/{repo}#{m[1]}"),
     ]
-    refs, seen = [], set()
-    # Full URLs first, then remove them so their path is not read again as a short reference.
     for pattern, build in patterns:
         for match in pattern.finditer(text):
             ref = ("github", build(match))
@@ -136,13 +154,15 @@ class Verifier:
             result = {"status": "unverified", "reason": "repository not readable"}
         else:
             self.lookups += 1
-            found, issue = self.client.lookup(f"repos/{full}/issues/{number}")
-            if not found:
-                result = {"status": "broken", "reason": "no such issue"}
-            elif (issue or {}).get("pull_request"):
+            state, issue = self.client.read(f"repos/{full}/issues/{number}", allow_not_found=True)
+            if state == "not_found":
+                result = {"status": "broken", "reason": "issue missing or not readable"}
+            elif state is not None or not isinstance(issue, dict) or str(issue.get("number")) != number.lstrip("0"):
+                result = {"status": "unverified", "reason": "issue not readable"}
+            elif issue.get("pull_request"):
                 result = {"status": "broken", "reason": "a pull request, not an issue"}
             else:
-                result = {"status": "verified", "state": str((issue or {}).get("state") or "").upper() or None}
+                result = {"status": "verified", "state": str(issue.get("state") or "").upper() or None}
         self.cache[ref] = result
         return result
 

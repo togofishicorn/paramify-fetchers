@@ -9,6 +9,17 @@ is the public API surface — the `fetcher.yaml` / category / manifest / envelop
 schemas and the `paramify` CLI — not the internal code.
 
 ## [Unreleased]
+
+### Added
+
+- **`github_pull_request_checks` 0.4.0: change records on merged pull requests.** With
+  `include_change_records`, each merged pull request reports which `change_record_sections` it filled in (an
+  unchanged template prompt reads as not filled) and the work items it links, closing or not: GitHub issues are
+  looked up and read as verified, broken or unverified, and Linear links as unverified. A pull request is
+  traceable with a verified work item or with every section filled; the summary counts untraceable merges, split
+  by human and bot authors, and merges with broken or unverified links. The description text is not kept.
+
+## [0.9.0-beta] - 2026-12-04
 ### Breaking
 
 - **`tenable_vuln_scan` 0.3.0 connects to the FedRAMP platform by default.** The default `api_base_url` is now
@@ -41,13 +52,35 @@ schemas and the `paramify` CLI — not the internal code.
   every host.
 
 ### Added
-
-- **`github_pull_request_checks` 0.4.0: change records on merged pull requests.** With
-  `include_change_records`, each merged pull request reports which `change_record_sections` it filled in (an
-  unchanged template prompt reads as not filled) and the work items it links, closing or not: GitHub issues are
-  looked up and read as verified, broken or unverified, and Linear links as unverified. A pull request is
-  traceable with a verified work item or with every section filled; the summary counts untraceable merges, split
-  by human and bot authors, and merges with broken or unverified links. The description text is not kept.
+- **Pattern lists and target fields take `${env:VAR}`, so a manifest can name no resource.** Values that identify
+  an environment, such as subscription ids, resource groups and tags, can live in `.env`, and the manifest is safe
+  to publish.
+  - A pattern list (`type: patterns`, such as `resource_exclusions`), at platform or entry level, can be one
+    `${env:VAR}` as its whole value. The variable holds the patterns comma-separated, in the same grammar, and the
+    run checks them with the same rules before handing the fetcher the same string as before. Fetcher versions don't
+    change. A list that mixes patterns and references is refused, and so is a reference inside a pattern.
+  - A string target field can be `${env:VAR}`, read at run time and used exactly as a literal value: in the
+    fetcher's environment, the target label and the evidence metadata.
+  - A pattern list whose variable is unset, empty or `none` has no patterns, like an empty list, and an entry's own
+    still replaces the platform's. `validate` and the run each note which, such as
+    `resource_exclusions: no patterns (${env:VAR} is unset)`. A variable that never arrives (a missing CI secret, an
+    unset compose variable) runs with no patterns, so each evidence envelope also records the state in the new
+    `metadata.config_patterns_unread`, such as `{"resource_exclusions": "unset"}`, with `none` for no patterns on
+    purpose. The key is additive and `schema_version` stays 1.0. `paramify env --write` writes a pattern list's
+    variable commented out. An unset or empty target variable fails that target. Neither may read a
+    secret's variable.
+  - `validate`, `doctor`, the `manifest` commands, the manifest list, the update check and the TUI read `.env` as
+    `run` does. A value later
+    cleared in `.env` stops applying at the next check, even in a TUI session left open. `validate` also notes how
+    many patterns each referenced list holds, and which variables target values come from.
+  - `paramify validate --structure` checks a manifest without its values, such as one shared without its `.env`:
+    it reads no `.env` and no variable, so an unset reference isn't an error, but a malformed or partial reference, a
+    mixed list and a secret's or credential-like variable still are. With `--online`, it still reads the API token,
+    `.env` included. Without the flag, `validate` is as strict as before.
+  - `metadata.config_patterns` gives a pattern read from a reference the source `env`.
+  - `paramify manifest exclude` and `unexclude` refuse a referenced list and point to `.env`; the TUI shows one
+    read-only, with its variable. `describe` says a pattern list or string target field takes a reference.
+  - The values stay out of the manifest, but run logs and evidence metadata still show them.
 - **`azure_asset_inventory` and `azure_defender_vulnerability_report`: an Azure inventory and scan-report pair.** Both
   use `id_scheme: azure-resource-id`, so Paramify can link each Defender vulnerability finding to its Inventory item.
   - `azure_asset_inventory` (`kind: inventory`) lists every Resource Graph resource in a subscription, one record each
@@ -109,6 +142,14 @@ schemas and the `paramify` CLI — not the internal code.
   stays a row: the three alert reports put GitHub's state, dismissal reason and dismissal date in the `State`,
   `Dismissed Reason` and `Dismissed At` columns. The row ID does not change, and the intake preset decides whether
   to skip these rows or to map them as risk-accepted. See `fetchers/github/README.md#alert-reports`.
+- **`azure_aks_cluster_configuration` 0.8.0 shows the custom CA trust anchors on AKS nodes.** Each cluster lists the
+  custom CA certificates AKS installs into its nodes' trust store (`securityProfile.customCATrustCertificates`), each
+  by SHA-256 fingerprint with its subject, issuer and expiry. With `approved_trust_anchors`
+  (`AZURE_AKS_APPROVED_TRUST_ANCHORS`: SHA-256 fingerprints, or `none` to approve no custom CA at all), the summary
+  lists the readable ones not approved and counts the clusters that have one; unset, those fields read null. A
+  certificate that cannot be parsed is not judged: `clusters_with_unverified_trust_anchor` counts the clusters that
+  have one. It also counts a cluster for which Azure returned no `securityProfile`, whose empty custom CA list can't
+  be confirmed; such a cluster reads `custom_ca_trust_read: false`. Only public certificate details are kept.
 - **Kubernetes Keycloak bootstrap evidence.** Reads a named Keycloak StatefulSet and its selected Pods
   for bootstrap wiring, rollout, and init completion. Deployments that mirror images at admission can configure the
   exact original template image and approved runtime digest so a registry rewrite does not mask a valid bootstrap.
@@ -209,6 +250,11 @@ schemas and the `paramify` CLI — not the internal code.
   0.8.0; `azure_front_door_origins` 0.8.3 → 0.9.0.
 
 ### Fixed
+
+- **Azure Monitor alert rules 0.5.1.** Always attempt the processing-rule read. The artifact still reports provider registration. A refused list leaves suppression unknown instead of treating the list as empty.
+- **Sentinel incident completeness** (`azure_sentinel_incidents` 0.4.1) compares ARM and Log Analytics incident IDs
+  over the shared retained window, ending one hour before collection for ingestion. Recent ARM incidents still appear
+  in the evidence and those awaiting history are counted separately.
 - **`azure_dns_resolver_policy` 0.2.0 takes `resource_inclusions` and `tag:` patterns, like every other Azure
   fetcher with `resource_exclusions`.** It merged after the change that added them to the others, so a platform-wide
   `resource_inclusions` did not reach it and `paramify manifest exclude azure …` refused every pattern.
@@ -321,6 +367,9 @@ schemas and the `paramify` CLI — not the internal code.
   `tagged_items_*` fields.
 
 ### Changed
+- **The installer gives the newest release, not `main`.** `install.sh` clones the
+  newest `vX.Y.Z` tag from v0.7.0-beta on. If the repo has no such tag, it clones
+  `main` as before. `PARAMIFY_REF=main` or `paramify update --to main` follows `main`.
 - **The upload reports batches that wait in line.** Paramify 1.82 approves a batch only after it approves every
   earlier batch on the same channel. When the evidence set has no channel, the line is the evidence set. A batch that
   waits reads `SUBMITTED`, also when its mode is `SUBMISSION`. A rejected batch holds the line too. Before, the
@@ -7019,7 +7068,8 @@ change before 1.0 (see [`docs/versioning.md`](https://github.com/paramify/parami
 - TUI restyled — border titles, status pills, denser controls, and hatched empty
   states.
 
-[Unreleased]: https://github.com/paramify/paramify-fetchers/compare/v0.8.0-beta...HEAD
+[Unreleased]: https://github.com/paramify/paramify-fetchers/compare/v0.9.0-beta...HEAD
+[0.9.0-beta]: https://github.com/paramify/paramify-fetchers/compare/v0.8.0-beta...v0.9.0-beta
 [0.8.0-beta]: https://github.com/paramify/paramify-fetchers/compare/v0.7.0-beta...v0.8.0-beta
 [0.7.0-beta]: https://github.com/paramify/paramify-fetchers/compare/v0.6.0-beta...v0.7.0-beta
 [0.6.0-beta]: https://github.com/paramify/paramify-fetchers/compare/v0.5.1-beta...v0.6.0-beta

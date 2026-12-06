@@ -73,6 +73,7 @@ SOURCE_MANAGEMENT_PLANE = "management_plane"
 FORBIDDEN_BY_CONNECTION = "ForbiddenByConnection"
 MANAGEMENT_PLANE_ACCESSIBLE = "accessible"
 MANAGEMENT_PLANE_FORBIDDEN_BY_CONNECTION = "forbidden_by_connection"
+MANAGEMENT_PLANE_FAILED = "failed"
 
 # Cloud-specific fallback, used only when ARM returned no `vault_uri`.
 # ARM-provided URI remains preferred; derive the fallback from the same authority
@@ -845,6 +846,7 @@ def collect_management_plane(subscription_id, cred, collector: Collector) -> lis
     for vault in vaults:
         group, name = resource_group_from_id(vault.get("id")), vault.get("name")
         if not group or not name:
+            vault.setdefault("management_plane_status", MANAGEMENT_PLANE_FAILED)
             collector.record(
                 "keyvault.keys.list",
                 RuntimeError(f"key vault {name!r} has no resource group in its id"),
@@ -876,7 +878,7 @@ def management_list(vault: dict, field: str, operation: str, collector: Collecto
 
     ForbiddenByConnection is the vault's network rules refusing ARM, not a failed run:
     the list is left to the data plane (`<field>_source` stays unset until it answers).
-    Any other failure is recorded as before.
+    Other failures mark ARM listing as failed and are recorded in the run.
     """
     try:
         records = fn()
@@ -891,6 +893,7 @@ def management_list(vault: dict, field: str, operation: str, collector: Collecto
             vault["management_plane_status"] = MANAGEMENT_PLANE_FORBIDDEN_BY_CONNECTION
             vault[f"{field}_from_data_plane"] = True
             return []
+        vault.setdefault("management_plane_status", MANAGEMENT_PLANE_FAILED)
         collector.record(operation, exc)
         return []
     vault[f"{field}_source"] = SOURCE_MANAGEMENT_PLANE
@@ -1115,10 +1118,15 @@ def collect_app_service_certificates(
     )
 
 
-def _child_resource_id(vault: dict, child: dict) -> str | None:
-    """A child's ARM id, which sits under its vault's; a certificate or data-plane-only key has none, so its vault's."""
+def _child_resource_id(vault: dict, child: dict, *, field: str) -> str | None:
+    """Use the same ARM exclusion ID for a key or secret listed on either plane."""
     child_id = child.get("id")
-    return child_id if str(child_id or "").startswith("/") else vault.get("id")
+    if str(child_id or "").startswith("/"):
+        return child_id
+    vault_id, name = vault.get("id"), child.get("name")
+    if vault_id and name and field in ("keys", "secrets"):
+        return f"{vault_id.rstrip('/')}/{field}/{name}"
+    return vault_id
 
 
 def exclude_vaults(exclusions: ResourceExclusions, vaults: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -1129,7 +1137,8 @@ def exclude_vaults(exclusions: ResourceExclusions, vaults: list[dict]) -> tuple[
     for field, kind in VAULT_CHILD_KINDS:
         children = [(vault, child) for vault in vaults for child in vault.get(field) or []]
         in_scope, out = exclusions.split(
-            children, kind, resource_id=lambda p: _child_resource_id(*p), location=lambda p: p[0].get("location"),
+            children, kind, resource_id=lambda p: _child_resource_id(*p, field=field),
+            location=lambda p: p[0].get("location"),
             resource_group=lambda p: p[0].get("resource_group"), name=lambda p: p[1].get("name"))
         excluded += out
         for copy in copies.values():

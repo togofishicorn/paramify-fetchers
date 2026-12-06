@@ -39,7 +39,8 @@ schemas and the `paramify` CLI — not the internal code.
   value. Run it from inside the vault's network for this to work; if the data plane can't list them either, the run
   fails and the counts read unknown, not 0. Keys listed this way have `key_type` and `key_size` null. Each vault
   gains `management_plane_status`, `keys_source` and `secrets_source`, and the summary gains
-  `management_plane_forbidden_by_connection_vaults`. Adds the `azure-keyvault-secrets` dependency.
+  `management_plane_forbidden_by_connection_vaults`. Other ARM listing errors report `management_plane_status: failed`.
+  Per-key and per-secret ARM ID exclusions work on both listing paths. Adds the `azure-keyvault-secrets` dependency.
 
 - **`azure_devops_work_items` 0.6.0: change items' owners and dates, and an approval window for emergency changes.**
   `change_items_open`, `change_items_open_unassigned` and `change_items_overdue` do for every change item what the

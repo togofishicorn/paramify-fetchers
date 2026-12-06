@@ -207,7 +207,7 @@ class Marketplace:
         # its identity is unresolved and absence cannot be verified by one feed.
         sources = [CHANGELOG_FILE]
         stamps = [_parse_time(self.changelog_exported)]
-        if not vendors or any(v.get("package_id") not in self.changelog for v in vendors):
+        if not vendors or any(self.latest_change(v.get("package_id") or "") is None for v in vendors):
             sources.append(DATA_FILE)
             stamps.append(_parse_time(self.data_last_change))
         known = [s for s in stamps if s is not None]
@@ -249,7 +249,7 @@ class Marketplace:
         the package entirely (recent certifications, and some old IDs that
         have a re-issue). So the changelog decides for every package it knows,
         and absence from data.json alone is not a delisting. data.json decides
-        only for a package the changelog has never recorded.
+        only when a package has no nonblank status transition.
         """
         change = self.latest_change(package_id)
         if change and change["to_status"] not in CHANGELOG_STATUS:

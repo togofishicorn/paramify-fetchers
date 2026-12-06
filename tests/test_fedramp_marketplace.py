@@ -145,6 +145,18 @@ def test_feed_freshness_stays_unverified_when_required_timestamp_is_missing(mark
     assert mp.build_evidence([changelog_vendor], market)["feed"]["feed_age_hours"] is None
 
 
+def test_blank_transitions_require_fresh_legacy_status(market):
+    package_id = "FR0000000005XL"
+    market.changelog[package_id] = [row(package_id, "", "2026-10-12")]
+    market.data_last_change = "2026-09-23T02:00:00Z"
+    vendor = market.record("Legacy vendor", package_id)
+
+    assert vendor["certification_state"] == mp.CERTIFIED
+    feed = mp.build_evidence([vendor], market)["feed"]
+    assert feed["status_freshness_sources"] == [mp.CHANGELOG_FILE, mp.DATA_FILE]
+    assert feed["feed_age_hours"] == 480
+
+
 def test_parse_pairs():
     assert mp.parse_pairs("Okta Gov=fr2131856836, A=B=FR1", "X") == [("Okta Gov", "FR2131856836"), ("A=B", "FR1")]
     with pytest.raises(mp.CollectionError):
